@@ -9,7 +9,7 @@ import { linkRequestMessages, requestMarker, REQUEST_ID } from "./request-links.
 const hash = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const SEAT = /^[a-z0-9][a-z0-9._-]{0,79}@[a-z0-9][a-z0-9-]{0,79}$/;
 const runtimes = new Set(["codex", "claude-code", "pi"]);
-const boundRuntimes = new Set(["codex", "claude-code"]);
+const boundRuntimes = new Set(["codex", "claude-code", "pi"]);
 const sameIdentity = (got, wanted) =>
   got && Object.keys(got).length === 4 && Object.keys(wanted).every((k) => got[k] === wanted[k]);
 const checked = (body, identity) =>
@@ -122,6 +122,15 @@ function claudeTurns(records, sessionId) {
     };
   };
 }
+// Pi names each entry but no turn, so no turn is claimed: a reply is never linked to a request by position.
+function piMessage(row) {
+  const phase = { stop: "final_answer", toolUse: "commentary" }[row.message.stopReason];
+  return {
+    kind: row.message.role === "user" ? "input" : "message",
+    ...(typeof row.id === "string" && row.id ? { messageId: row.id } : {}),
+    ...(row.message.role === "assistant" && phase ? { phase } : {}),
+  };
+}
 // Core error text can include native/account material. Project only known reason codes and response facts.
 const sendReasons = {
   typing_guard_enabled: "The agent's input is held.",
@@ -227,6 +236,8 @@ function nativeMessages(suffix, runtime, fromStart, sessionId, focusRequest, leg
       row = JSON.parse(line);
     } catch {
       if (i === lines.length - 1 && !suffix.endsWith("\n")) break;
+      // Pi's own loader skips a line that two writes ran together; one such line doesn't hide the conversation.
+      if (runtime === "pi") continue;
       throw Error("record unreadable");
     }
     records.push({ row, i });
@@ -304,7 +315,8 @@ function nativeMessages(suffix, runtime, fromStart, sessionId, focusRequest, leg
     const m =
       runtime === "codex" && row.type === "response_item" && row.payload?.type === "message"
         ? row.payload
-        : runtime === "claude-code" && ["user", "assistant"].includes(row.type)
+        : (runtime === "claude-code" && ["user", "assistant"].includes(row.type)) ||
+            (runtime === "pi" && row.type === "message")
           ? row.message
           : null;
     const role = m?.role ?? (runtime === "claude-code" ? row.type : null);
@@ -349,7 +361,9 @@ function nativeMessages(suffix, runtime, fromStart, sessionId, focusRequest, leg
             }
           : claude
             ? claude(row)
-            : null;
+            : runtime === "pi"
+              ? piMessage(row)
+              : null;
       if (
         runtime === "claude-code" &&
         role === "user" &&
