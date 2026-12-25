@@ -656,6 +656,83 @@ test("ordinary Codex and Claude chat reads native user/assistant messages; raw t
     assert.equal(f.sent.length, 0);
   }
 });
+test("a Pi seat's chat shows its user and assistant text only, past a malformed line, and a send stays as it was", async () => {
+  const f = fixture(),
+    n = f.nodes[1];
+  Object.assign(n, {
+    runtime: "pi",
+    resumeType: "pi_session_file",
+    resumeToken: "/state/pi/workshop-build@fixture/sessions/2026-12-23_s1.jsonl",
+  });
+  const row = (id, role, content, extra = {}) =>
+    JSON.stringify({
+      type: "message",
+      id,
+      parentId: null,
+      timestamp: "2026-12-23T19:35:22.000Z",
+      message: { role, content, ...extra },
+    });
+  const text = (t) => ({ type: "text", text: t });
+  f.records[n.canonicalSessionName] =
+    [
+      JSON.stringify({ type: "session", version: 3, id: "s1", cwd: "/work" }),
+      row("e0", "system", "hidden system prompt"),
+      row("e1", "user", [text("Please check it")]),
+      row(
+        "e2",
+        "assistant",
+        [
+          { type: "thinking", thinking: "hidden thinking" },
+          text("Checking now"),
+          { type: "toolCall", id: "t1", name: "bash", arguments: { command: "hidden command" } },
+        ],
+        { stopReason: "toolUse" },
+      ),
+      row("e3", "toolResult", [text("hidden tool output")], { toolCallId: "t1" }),
+      '{"type":"custom","id":"e4"{"type":"custom","id":"e5"}',
+      row("e6", "assistant", [], { stopReason: "error", errorMessage: "hidden provider error" }),
+      row("e7", "assistant", [text("All good")], { stopReason: "stop" }),
+    ].join("\n") + "\n";
+  const a = (await f.api.handle(f.req, "roster"))[1].groups[0].agents[1];
+  const [code, chat] = await f.read(a);
+  assert.equal(code, 200);
+  assert.deepEqual(
+    chat.messages.map((m) => [
+      m.from,
+      m.text,
+      m.at,
+      m.native.kind,
+      m.native.phase,
+      m.native.messageId,
+    ]),
+    [
+      ["user", "Please check it", "2026-12-23T19:35:22.000Z", "input", undefined, "e1"],
+      ["agent", "Checking now", "2026-12-23T19:35:22.000Z", "message", "commentary", "e2"],
+      ["agent", "All good", "2026-12-23T19:35:22.000Z", "message", "final_answer", "e7"],
+    ],
+  );
+  assert.ok(!JSON.stringify(chat).includes("hidden"));
+  assert.ok(!JSON.stringify(chat).includes(n.resumeToken), "the session file's path never leaves");
+  const [sent] = await f.api.handle(f.post, a.key, {
+    text: "Thanks",
+    request_id: "request-pi-1",
+    conversation: a.conversation,
+  });
+  assert.equal(sent, 200);
+  assert.deepEqual(Object.keys(f.sent[0].body).sort(), ["deliveryId", "session", "text", "verify"]);
+});
+test("a Pi record Core can't verify is never shown", async () => {
+  for (const mode of ["other-identity", "refused"]) {
+    const f = fixture();
+    f.nodes[1].runtime = "pi";
+    const a = (await f.api.handle(f.req, "roster"))[1].groups[0].agents[1];
+    if (mode === "other-identity") f.setBadIdentity(true);
+    if (mode === "refused") f.setRecordStatus(409);
+    const [code, body] = await f.read(a);
+    assert.ok(code >= 400, mode);
+    assert.equal(body.messages, undefined, mode);
+  }
+});
 test("held read selection is checked before native metadata; mismatch, missing API and unreadable records never fall back to terminal", async () => {
   for (const mode of [
     "absent",
